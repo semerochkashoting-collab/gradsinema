@@ -1,37 +1,9 @@
-// Демонстрационные карточки. Замените названия и ссылки на материалы, которыми вы вправе делиться.
-const movies = [
- {title:"Красная линия",year:"2025",genre:"action",genreName:"Боевик",desc:"Динамичная история о выборе, смелости и последствиях.",style:"p1"},
- {title:"За горизонтом",year:"2024",genre:"drama",genreName:"Драма",desc:"История о мечтах и втором шансе.",style:"p2"},
- {title:"План на вечер",year:"2025",genre:"comedy",genreName:"Комедия",desc:"Лёгкая комедия для хорошего настроения.",style:"p3"},
- {title:"Тёмный город",year:"2023",genre:"action",genreName:"Боевик",desc:"Город скрывает больше тайн, чем кажется.",style:"p4"},
- {title:"Новый рассвет",year:"2024",genre:"drama",genreName:"Драма",desc:"Трогательная история о семье и надежде.",style:"p5"},
- {title:"Последний поворот",year:"2025",genre:"action",genreName:"Боевик",desc:"Когда времени почти не осталось, важен каждый шаг.",style:"p6"},
- {title:"Соседи сверху",year:"2024",genre:"comedy",genreName:"Комедия",desc:"Неожиданные соседи и ещё более неожиданные события.",style:"p7"},
- {title:"Золотой билет",year:"2023",genre:"drama",genreName:"Драма",desc:"Одна возможность может изменить всё.",style:"p8"}
-];
-let currentFilter="all";
-const grid=document.getElementById("movieGrid"), search=document.getElementById("search");
-function render(){
- const q=search.value.trim().toLowerCase();
- const shown=movies.filter(m=>(currentFilter==="all"||m.genre===currentFilter)&&m.title.toLowerCase().includes(q));
- grid.innerHTML=shown.map(m=>`<article class="movie-card" data-title="${m.title}"><div class="poster ${m.style}"><span>${m.genreName.toUpperCase()} · ${m.year}</span></div><h3>${m.title}</h3><p>${m.genreName} · ${m.year}</p></article>`).join("");
- document.getElementById("empty").classList.toggle("hidden",shown.length!==0);
- grid.querySelectorAll(".movie-card").forEach(card=>card.addEventListener("click",()=>openMovie(movies.find(m=>m.title===card.dataset.title))));
-}
-function openMovie(m){
- document.getElementById("modalTitle").textContent=m.title;
- document.getElementById("modalDesc").textContent=m.desc;
- document.getElementById("modalArt").textContent="G";
- document.getElementById("modal").classList.remove("hidden");
-}
-document.getElementById("filters").addEventListener("click",e=>{
- const b=e.target.closest("button[data-filter]");if(!b)return;
- currentFilter=b.dataset.filter;
- document.querySelectorAll(".filter").forEach(x=>x.classList.toggle("active",x===b));render();
-});
-search.addEventListener("input",render);
-document.getElementById("closeModal").addEventListener("click",()=>document.getElementById("modal").classList.add("hidden"));
-document.getElementById("modal").addEventListener("click",e=>{if(e.target.id==="modal")e.currentTarget.classList.add("hidden")});
-document.getElementById("menuBtn").addEventListener("click",()=>document.getElementById("nav").classList.toggle("open"));
-document.querySelectorAll("#nav a").forEach(a=>a.addEventListener("click",()=>document.getElementById("nav").classList.remove("open")));
-render();
+const endpoint="https://query.wikidata.org/sparql";
+const ids=["Q8337","Q166262","Q25188","Q102225","Q181322","Q172241","Q19020","Q2085","Q134773","Q1860","Q184843","Q193562","Q178898","Q20822","Q220898","Q105699","Q184860","Q19089","Q221103","Q192724","Q223378","Q1874","Q191477","Q8338","Q188473","Q206447","Q232009","Q175736","Q8335","Q193578"];
+let movies=[],limit=20;const el=id=>document.getElementById(id);const safe=s=>String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function posterUrl(f){return "https://commons.wikimedia.org/wiki/Special:FilePath/"+encodeURIComponent(f.replaceAll(" ","_"))+"?width=500"}
+async function load(){const vals=ids.map(x=>"wd:"+x).join(" ");const query=`SELECT ?film ?filmLabel ?filmDescription ?date ?poster ?genreLabel WHERE { VALUES ?film { ${vals} } ?film wdt:P31/wdt:P279* wd:Q11424. OPTIONAL {?film wdt:P577 ?date.} OPTIONAL {?film wdt:P18 ?poster.} OPTIONAL {?film wdt:P136 ?genre.} SERVICE wikibase:label { bd:serviceParam wikibase:language "ru,en". } } ORDER BY ?filmLabel`;
+try{const r=await fetch(endpoint+"?query="+encodeURIComponent(query)+"&format=json",{headers:{Accept:"application/sparql-results+json"}});if(!r.ok)throw Error("HTTP "+r.status);const j=await r.json(),map=new Map();for(const x of j.results.bindings){const id=x.film.value.split("/").pop();if(!map.has(id))map.set(id,{id,title:x.filmLabel?.value||"Без названия",desc:x.filmDescription?.value||"",year:x.date?.value?.slice(0,4)||"",poster:x.poster?.value||"",genres:[]});const m=map.get(id);if(x.genreLabel?.value&&!m.genres.includes(x.genreLabel.value))m.genres.push(x.genreLabel.value)}movies=[...map.values()];if(!movies.length)throw Error("Нет данных");const gs=[...new Set(movies.flatMap(m=>m.genres))].sort();el("genre").innerHTML='<option value="">Все жанры</option>'+gs.map(g=>`<option>${safe(g)}</option>`).join("");const ys=[...new Set(movies.map(m=>m.year).filter(Boolean))].sort().reverse();el("year").innerHTML='<option value="">Все годы</option>'+ys.map(y=>`<option>${y}</option>`).join("");render()}catch(e){el("status").textContent="Не удалось загрузить каталог. Попробуй обновить страницу или проверь подключение. "+e.message;}}
+function render(){const q=el("q").value.toLowerCase(),g=el("genre").value,y=el("year").value;const list=movies.filter(m=>(!q||(m.title+" "+m.desc).toLowerCase().includes(q))&&(!g||m.genres.includes(g))&&(!y||m.year===y));el("status").textContent=`Показано ${Math.min(limit,list.length)} из ${list.length} фильмов`;el("grid").innerHTML=list.slice(0,limit).map(m=>`<button class="card" data-id="${m.id}">${m.poster?`<img class="poster" loading="lazy" src="${posterUrl(m.poster)}" onerror="this.outerHTML='<div class=&quot;placeholder&quot;>G</div>'" alt="">`:'<div class="placeholder">G</div>'}<span class="title">${safe(m.title)}</span><span class="meta">${safe(m.year||"Год не указан")}${m.genres[0]?" · "+safe(m.genres[0]):""}</span></button>`).join("")||"<p>Ничего не найдено.</p>";el("more").hidden=list.length<=limit;el("grid").dataset.ids=list.map(m=>m.id).join(",")}
+el("grid").addEventListener("click",e=>{const b=e.target.closest("[data-id]");if(!b)return;const m=movies.find(x=>x.id===b.dataset.id);el("details").innerHTML=`<div class="detail">${m.poster?`<img src="${posterUrl(m.poster)}" alt="">`:'<div class="placeholder">G</div>'}<div><small>GRADSINEMA</small><h2>${safe(m.title)}</h2><p>${safe(m.year||"Год не указан")}</p><p>${safe(m.desc||"Описание отсутствует.")}</p><p>Жанры: ${safe(m.genres.join(", ")||"не указаны")}</p><p class="note">Данные Wikidata. Видео для просмотра здесь не предоставляется.</p></div></div>`;el("dlg").showModal()});
+["q","genre","year"].forEach(id=>el(id).addEventListener(id==="q"?"input":"change",()=>{limit=20;render()}));el("more").onclick=()=>{limit+=20;render()};el("close").onclick=()=>el("dlg").close();el("menu").onclick=()=>el("nav").classList.toggle("open");load();
