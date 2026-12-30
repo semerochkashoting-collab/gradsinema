@@ -1,6 +1,6 @@
 
 const API = "https://query.wikidata.org/sparql";
-const PAGE_SIZE = 100;
+const PAGE_SIZE = 50;
 
 let movies = [];
 let offset = 0;
@@ -10,7 +10,7 @@ let limit = 20;
 
 const el = id => document.getElementById(id);
 
-const safe = s => String(s || "").replace(/[&<>"']/g, c => ({
+const safe = value => String(value || "").replace(/[&<>"']/g, c => ({
   "&": "&amp;",
   "<": "&lt;",
   ">": "&gt;",
@@ -28,7 +28,7 @@ function makeQuery() {
 SELECT ?film ?filmLabel
        (SAMPLE(?dateValue) AS ?date)
        (SAMPLE(?posterValue) AS ?poster)
-       (SAMPLE(?genreName) AS ?genreLabel)
+       (GROUP_CONCAT(DISTINCT ?genreName; SEPARATOR="|||") AS ?genres)
        (SAMPLE(?originalValue) AS ?originalTitle)
        (SAMPLE(?links) AS ?sitelinks)
 WHERE {
@@ -50,11 +50,13 @@ WHERE {
   }
 }
 GROUP BY ?film ?filmLabel
-ORDER BY DESC(?sitelinks) DESC(?date)
+ORDER BY DESC(?sitelinks) DESC(?date) STR(?film)
 LIMIT ${PAGE_SIZE}
 OFFSET ${offset}
 `;
 }
+
+async function loadMore() {
   if (loading || !hasMore) return;
 
   loading = true;
@@ -63,8 +65,7 @@ OFFSET ${offset}
 
   try {
     const response = await fetch(
-      API + "?query=" + encodeURIComponent(makeQuery()) +
-      "&format=json",
+      API + "?query=" + encodeURIComponent(makeQuery()) + "&format=json",
       {
         headers: {
           Accept: "application/sparql-results+json"
@@ -90,19 +91,14 @@ OFFSET ${offset}
           year: item.date?.value?.slice(0, 4) || "",
           poster: item.poster?.value || "",
           popularity: Number(item.sitelinks?.value || 0),
-          genres: []
+          genres: (item.genres?.value || "")
+            .split("|||")
+            .filter(Boolean)
         });
-      }
-
-      const movie = batch.get(id);
-      const genre = item.genreLabel?.value;
-
-      if (genre && !movie.genres.includes(genre)) {
-        movie.genres.push(genre);
       }
     }
 
-    const existing = new Set(movies.map(m => m.id));
+    const existing = new Set(movies.map(movie => movie.id));
 
     for (const movie of batch.values()) {
       if (!existing.has(movie.id)) {
@@ -117,6 +113,7 @@ OFFSET ${offset}
     render();
 
   } catch (error) {
+    console.error("Ошибка загрузки каталога:", error);
     el("status").textContent =
       "Не удалось загрузить фильмы. Попробуй ещё раз. " +
       error.message;
@@ -142,11 +139,11 @@ function updateFilters() {
 
   el("genre").innerHTML =
     '<option value="">Все жанры</option>' +
-    genres.map(g => `<option>${safe(g)}</option>`).join("");
+    genres.map(g => `<option value="${safe(g)}">${safe(g)}</option>`).join("");
 
   el("year").innerHTML =
     '<option value="">Все годы</option>' +
-    years.map(y => `<option>${y}</option>`).join("");
+    years.map(y => `<option value="${safe(y)}">${safe(y)}</option>`).join("");
 
   el("genre").value = oldGenre;
   el("year").value = oldYear;
@@ -173,7 +170,7 @@ function render() {
     `Найдено ${filtered.length} из ${movies.length} загруженных фильмов`;
 
   el("grid").innerHTML = filtered.slice(0, limit).map(movie => `
-    <button class="card" data-id="${movie.id}">
+    <button class="card" data-id="${safe(movie.id)}">
       ${
         movie.poster
           ? `<img class="poster" loading="lazy"
@@ -183,9 +180,7 @@ function render() {
           : '<div class="placeholder">G</div>'
       }
       <span class="title">${safe(movie.title)}</span>
-      <span class="meta">
-        ${safe(movie.year || "Год не указан")}
-      </span>
+      <span class="meta">${safe(movie.year || "Год не указан")}</span>
       ${
         movie.original &&
         movie.original.toLowerCase() !== movie.title.toLowerCase()
@@ -239,11 +234,11 @@ el("grid").addEventListener("click", event => {
   );
 });
 
-el("more").onclick = () => {
+el("more").onclick = async () => {
   limit += 20;
 
-  if (limit > movies.length - 10 && hasMore) {
-    loadMore();
+  if (limit > movies.length && hasMore) {
+    await loadMore();
   } else {
     render();
   }
