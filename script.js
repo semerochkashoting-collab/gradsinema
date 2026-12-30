@@ -25,27 +25,36 @@ function posterUrl(file) {
 
 function makeQuery() {
   return `
-    SELECT ?film ?filmLabel ?date ?poster ?genreLabel
-           ?originalTitle ?sitelinks
-    WHERE {
-      ?film wdt:P31/wdt:P279* wd:Q11424.
-      OPTIONAL { ?film wdt:P577 ?date. }
-      OPTIONAL { ?film wdt:P18 ?poster. }
-      OPTIONAL { ?film wdt:P136 ?genre. }
-      OPTIONAL { ?film wdt:P1476 ?originalTitle. }
-      ?film wikibase:sitelinks ?sitelinks.
+SELECT ?film ?filmLabel
+       (SAMPLE(?dateValue) AS ?date)
+       (SAMPLE(?posterValue) AS ?poster)
+       (SAMPLE(?genreName) AS ?genreLabel)
+       (SAMPLE(?originalValue) AS ?originalTitle)
+       (SAMPLE(?links) AS ?sitelinks)
+WHERE {
+  ?film wdt:P31/wdt:P279* wd:Q11424.
 
-      SERVICE wikibase:label {
-        bd:serviceParam wikibase:language "ru,en".
-      }
-    }
-    ORDER BY DESC(?sitelinks) DESC(?date)
-    LIMIT ${PAGE_SIZE}
-    OFFSET ${offset}
-  `;
+  OPTIONAL { ?film wdt:P577 ?dateValue. }
+  OPTIONAL { ?film wdt:P18 ?posterValue. }
+  OPTIONAL {
+    ?film wdt:P136 ?genre.
+    ?genre rdfs:label ?genreName.
+    FILTER(LANG(?genreName) = "ru" || LANG(?genreName) = "en")
+  }
+  OPTIONAL { ?film wdt:P1476 ?originalValue. }
+
+  ?film wikibase:sitelinks ?links.
+
+  SERVICE wikibase:label {
+    bd:serviceParam wikibase:language "ru,en".
+  }
 }
-
-async function loadMore() {
+GROUP BY ?film ?filmLabel
+ORDER BY DESC(?sitelinks) DESC(?date)
+LIMIT ${PAGE_SIZE}
+OFFSET ${offset}
+`;
+}
   if (loading || !hasMore) return;
 
   loading = true;
