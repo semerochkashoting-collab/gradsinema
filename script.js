@@ -1,5 +1,5 @@
 
-const API = "https://query.wikidata.org/sparql";
+const API = "https://query-next.wikidata.org/sparql";
 const PAGE_SIZE = 20;
 const TIMEOUT = 25000;
 
