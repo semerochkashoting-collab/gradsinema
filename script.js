@@ -1,6 +1,7 @@
 
 const API = "https://query.wikidata.org/sparql";
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 20;
+const TIMEOUT = 25000;
 
 let movies = [];
 let offset = 0;
@@ -25,31 +26,22 @@ function posterUrl(file) {
 
 function makeQuery() {
   return `
-SELECT ?film ?filmLabel
-       (SAMPLE(?dateValue) AS ?date)
-       (SAMPLE(?posterValue) AS ?poster)
-       (GROUP_CONCAT(DISTINCT ?genreName; SEPARATOR="|||") AS ?genres)
-       (SAMPLE(?originalValue) AS ?originalTitle)
-       (SAMPLE(?links) AS ?sitelinks)
+SELECT DISTINCT ?film ?filmLabel ?date ?poster ?originalTitle ?sitelinks
 WHERE {
-  ?film wdt:P31/wdt:P279* wd:Q11424.
+  ?film wdt:P31 wd:Q11424;
+        wikibase:sitelinks ?sitelinks.
 
-  OPTIONAL { ?film wdt:P577 ?dateValue. }
-  OPTIONAL { ?film wdt:P18 ?posterValue. }
+  OPTIONAL { ?film wdt:P577 ?date. }
+  OPTIONAL { ?film wdt:P18 ?poster. }
   OPTIONAL {
-    ?film wdt:P136 ?genre.
-    ?genre rdfs:label ?genreName.
-    FILTER(LANG(?genreName) = "ru" || LANG(?genreName) = "en")
+    ?film wdt:P1476 ?originalTitle.
+    FILTER(LANG(?originalTitle) = "en" || LANG(?originalTitle) = "ru")
   }
-  OPTIONAL { ?film wdt:P1476 ?originalValue. }
-
-  ?film wikibase:sitelinks ?links.
 
   SERVICE wikibase:label {
     bd:serviceParam wikibase:language "ru,en".
   }
 }
-GROUP BY ?film ?filmLabel
 ORDER BY DESC(?sitelinks) DESC(?date) STR(?film)
 LIMIT ${PAGE_SIZE}
 OFFSET ${offset}
@@ -62,6 +54,10 @@ async function loadMore() {
   loading = true;
   el("status").textContent = "Загружаем фильмы…";
   el("more").disabled = true;
+  el("more").hidden = false;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT);
 
   try {
     const response = await fetch(
@@ -69,7 +65,8 @@ async function loadMore() {
       {
         headers: {
           Accept: "application/sparql-results+json"
-        }
+        },
+        signal: controller.signal
       }
     );
 
@@ -78,80 +75,74 @@ async function loadMore() {
     }
 
     const data = await response.json();
-    const batch = new Map();
-
-    for (const item of data.results.bindings) {
-      const id = item.film.value.split("/").pop();
-
-      if (!batch.has(id)) {
-        batch.set(id, {
-          id,
-          title: item.filmLabel?.value || "Без названия",
-          original: item.originalTitle?.value || "",
-          year: item.date?.value?.slice(0, 4) || "",
-          poster: item.poster?.value || "",
-          popularity: Number(item.sitelinks?.value || 0),
-          genres: (item.genres?.value || "")
-            .split("|||")
-            .filter(Boolean)
-        });
-      }
-    }
-
+    const rows = data.results.bindings;
     const existing = new Set(movies.map(movie => movie.id));
 
-    for (const movie of batch.values()) {
-      if (!existing.has(movie.id)) {
-        movies.push(movie);
-      }
+    for (const item of rows) {
+      const id = item.film.value.split("/").pop();
+
+      if (existing.has(id)) continue;
+      existing.add(id);
+
+      movies.push({
+        id,
+        title: item.filmLabel?.value || "Без названия",
+        original: item.originalTitle?.value || "",
+        year: item.date?.value?.slice(0, 4) || "",
+        poster: item.poster?.value || "",
+        popularity: Number(item.sitelinks?.value || 0),
+        genres: []
+      });
     }
 
     offset += PAGE_SIZE;
-    hasMore = data.results.bindings.length >= PAGE_SIZE;
+    hasMore = rows.length === PAGE_SIZE;
 
     updateFilters();
     render();
 
   } catch (error) {
-    console.error("Ошибка загрузки каталога:", error);
-    el("status").textContent =
-      "Не удалось загрузить фильмы. Попробуй ещё раз. " +
-      error.message;
+    console.error("Ошибка Wikidata:", error);
+
+    if (error.name === "AbortError") {
+      el("status").textContent =
+        "Wikidata отвечает слишком долго. Нажми «Повторить загрузку».";
+    } else {
+      el("status").textContent =
+        "Не удалось загрузить фильмы. Нажми «Повторить загрузку».";
+    }
+
+    el("more").textContent = "Повторить загрузку";
+    el("more").hidden = false;
 
   } finally {
+    clearTimeout(timer);
     loading = false;
-    el("more").disabled = !hasMore;
-    el("more").hidden = !hasMore;
+    el("more").disabled = false;
   }
 }
 
 function updateFilters() {
-  const genres = [...new Set(
-    movies.flatMap(movie => movie.genres)
-  )].sort();
-
   const years = [...new Set(
     movies.map(movie => movie.year).filter(Boolean)
   )].sort().reverse();
 
-  const oldGenre = el("genre").value;
   const oldYear = el("year").value;
-
-  el("genre").innerHTML =
-    '<option value="">Все жанры</option>' +
-    genres.map(g => `<option value="${safe(g)}">${safe(g)}</option>`).join("");
 
   el("year").innerHTML =
     '<option value="">Все годы</option>' +
-    years.map(y => `<option value="${safe(y)}">${safe(y)}</option>`).join("");
+    years.map(year =>
+      `<option value="${safe(year)}">${safe(year)}</option>`
+    ).join("");
 
-  el("genre").value = oldGenre;
   el("year").value = oldYear;
+
+  el("genre").innerHTML =
+    '<option value="">Все жанры</option>';
 }
 
 function render() {
   const query = el("q").value.toLowerCase().trim();
-  const genre = el("genre").value;
   const year = el("year").value;
 
   const filtered = movies.filter(movie => {
@@ -159,11 +150,8 @@ function render() {
       movie.title + " " + movie.original
     ).toLowerCase();
 
-    return (
-      (!query || names.includes(query)) &&
-      (!genre || movie.genres.includes(genre)) &&
-      (!year || movie.year === year)
-    );
+    return (!query || names.includes(query)) &&
+           (!year || movie.year === year);
   });
 
   el("status").textContent =
@@ -191,6 +179,7 @@ function render() {
   `).join("") || "<p>Ничего не найдено.</p>";
 
   el("more").hidden = !hasMore;
+  el("more").textContent = "Показать ещё";
 }
 
 el("grid").addEventListener("click", event => {
@@ -212,10 +201,8 @@ el("grid").addEventListener("click", event => {
         <h2>${safe(movie.title)}</h2>
         <p>Оригинальное название: ${safe(movie.original || "Не указано")}</p>
         <p>Год: ${safe(movie.year || "Не указан")}</p>
-        <p>Жанры: ${safe(movie.genres.join(", ") || "Не указаны")}</p>
         <p class="note">
-          Информация из Wikidata. Видео предоставляется только
-          через легальные источники.
+          Информация из Wikidata. Видео доступно только через легальные источники.
         </p>
       </div>
     </div>
@@ -224,7 +211,7 @@ el("grid").addEventListener("click", event => {
   el("dlg").showModal();
 });
 
-["q", "genre", "year"].forEach(id => {
+["q", "year"].forEach(id => {
   el(id).addEventListener(
     id === "q" ? "input" : "change",
     () => {
@@ -234,12 +221,13 @@ el("grid").addEventListener("click", event => {
   );
 });
 
-el("more").onclick = async () => {
-  limit += 20;
+el("genre").addEventListener("change", render);
 
-  if (limit > movies.length && hasMore) {
+el("more").onclick = async () => {
+  if (hasMore && movies.length <= limit) {
     await loadMore();
   } else {
+    limit += 20;
     render();
   }
 };
