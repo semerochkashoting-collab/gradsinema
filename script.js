@@ -1,124 +1,215 @@
 
-const API = "https://query-next.wikidata.org/sparql";
+const API = "https://www.wikidata.org/w/api.php";
 const PAGE_SIZE = 20;
-const TIMEOUT = 25000;
+const SEARCH_LIMIT = 50;
+
+const searches = [
+  { text: "фильм", lang: "ru" },
+  { text: "кинофильм", lang: "ru" },
+  { text: "film", lang: "en" },
+  { text: "movie", lang: "en" },
+  { text: "feature film", lang: "en" }
+];
 
 let movies = [];
-let offset = 0;
 let loading = false;
 let hasMore = true;
 let limit = 20;
+let searchIndex = 0;
+let searchContinue = null;
+const seen = new Set();
 
 const el = id => document.getElementById(id);
 
-const safe = value => String(value || "").replace(/[&<>"']/g, c => ({
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#39;"
-}[c]));
+function safe(value) {
+  return String(value || "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[c]));
+}
 
 function posterUrl(file) {
   return "https://commons.wikimedia.org/wiki/Special:FilePath/" +
     encodeURIComponent(file.replaceAll(" ", "_")) + "?width=500";
 }
 
-function makeQuery() {
-  return `
-SELECT DISTINCT ?film ?filmLabel ?date ?poster ?originalTitle ?sitelinks
-WHERE {
-  ?film wdt:P31 wd:Q11424;
-        wikibase:sitelinks ?sitelinks.
+async function apiRequest(params) {
+  const url = new URL(API);
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== null && value !== undefined) {
+      url.searchParams.set(key, value);
+    }
+  });
 
-  OPTIONAL { ?film wdt:P577 ?date. }
-  OPTIONAL { ?film wdt:P18 ?poster. }
-  OPTIONAL {
-    ?film wdt:P1476 ?originalTitle.
-    FILTER(LANG(?originalTitle) = "en" || LANG(?originalTitle) = "ru")
+  url.searchParams.set("origin", "*");
+
+  const response = await fetch(url.toString());
+
+  if (!response.ok) {
+    throw new Error("Ошибка Wikidata: " + response.status);
   }
 
-  SERVICE wikibase:label {
-    bd:serviceParam wikibase:language "ru,en".
+  const data = await response.json();
+
+  if (data.error) {
+    throw new Error(data.error.info || "Ошибка API");
   }
+
+  return data;
 }
-ORDER BY DESC(?sitelinks) DESC(?date) STR(?film)
-LIMIT ${PAGE_SIZE}
-OFFSET ${offset}
-`;
+
+function claimValue(entity, property) {
+  const claims = entity.claims?.[property] || [];
+  for (const claim of claims) {
+    const value = claim.mainsnak?.datavalue?.value;
+    if (value !== undefined) return value;
+  }
+  return null;
+}
+
+function getYear(entity) {
+  const date = claimValue(entity, "P577");
+  if (!date?.time) return "";
+  const match = date.time.match(/[+-]?(\d{4})-/);
+  return match ? match[1] : "";
+}
+
+function isFilm(entity) {
+  const claims = entity.claims?.P31 || [];
+  return claims.some(claim =>
+    claim.mainsnak?.datavalue?.value?.id === "Q11424"
+  );
+}
+
+function convertFilm(entity) {
+  const ru = entity.labels?.ru?.value || "";
+  const en = entity.labels?.en?.value || "";
+  const original = claimValue(entity, "P1476");
+  const poster = claimValue(entity, "P18");
+
+  return {
+    id: entity.id,
+    title: ru || en || entity.id,
+    original: original?.text || en || "",
+    year: getYear(entity),
+    poster: typeof poster === "string" ? poster : "",
+    genres: []
+  };
+}
+
+async function getNextCandidates() {
+  let attempts = 0;
+
+  while (searchIndex < searches.length && attempts < 8) {
+    const current = searches[searchIndex];
+
+    const params = {
+      action: "wbsearchentities",
+      search: current.text,
+      language: current.lang,
+      uselang: current.lang,
+      type: "item",
+      limit: SEARCH_LIMIT,
+      format: "json"
+    };
+
+    if (searchContinue !== null) {
+      params.continue = searchContinue;
+    }
+
+    const result = await apiRequest(params);
+    const ids = (result.search || []).map(item => item.id);
+
+    searchContinue = result["search-continue"] ?? null;
+
+    if (searchContinue === null) {
+      searchIndex++;
+    }
+
+    attempts++;
+
+    if (!ids.length) continue;
+
+    const details = await apiRequest({
+      action: "wbgetentities",
+      ids: ids.join("|"),
+      props: "labels|claims",
+      languages: "ru|en",
+      languagefallback: "1",
+      format: "json"
+    });
+
+    const found = Object.values(details.entities || {})
+      .filter(entity => entity && entity.id && isFilm(entity))
+      .map(convertFilm)
+      .filter(movie => !seen.has(movie.id));
+
+    for (const movie of found) {
+      seen.add(movie.id);
+    }
+
+    if (found.length) return found;
+  }
+
+  return [];
 }
 
 async function loadMore() {
   if (loading || !hasMore) return;
 
   loading = true;
-  el("status").textContent = "Загружаем фильмы…";
   el("more").disabled = true;
-  el("more").hidden = false;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT);
+  el("more").textContent = "Загружаем…";
+  el("status").textContent = "Ищем фильмы в Wikidata…";
 
   try {
-    const response = await fetch(
-      API + "?query=" + encodeURIComponent(makeQuery()) + "&format=json",
-      {
-        headers: {
-          Accept: "application/sparql-results+json"
-        },
-        signal: controller.signal
+    let added = 0;
+    let attempts = 0;
+
+    while (added < PAGE_SIZE && attempts < 15) {
+      const batch = await getNextCandidates();
+      attempts++;
+
+      if (!batch.length) {
+        if (searchIndex >= searches.length) break;
+        continue;
       }
-    );
 
-    if (!response.ok) {
-      throw new Error("Ошибка сервера: " + response.status);
+      movies.push(...batch);
+      added += batch.length;
     }
 
-    const data = await response.json();
-    const rows = data.results.bindings;
-    const existing = new Set(movies.map(movie => movie.id));
-
-    for (const item of rows) {
-      const id = item.film.value.split("/").pop();
-
-      if (existing.has(id)) continue;
-      existing.add(id);
-
-      movies.push({
-        id,
-        title: item.filmLabel?.value || "Без названия",
-        original: item.originalTitle?.value || "",
-        year: item.date?.value?.slice(0, 4) || "",
-        poster: item.poster?.value || "",
-        popularity: Number(item.sitelinks?.value || 0),
-        genres: []
-      });
-    }
-
-    offset += PAGE_SIZE;
-    hasMore = rows.length === PAGE_SIZE;
+    hasMore = searchIndex < searches.length ||
+      added > 0;
 
     updateFilters();
     render();
 
-  } catch (error) {
-    console.error("Ошибка Wikidata:", error);
-
-    if (error.name === "AbortError") {
+    if (!added && movies.length === 0) {
       el("status").textContent =
-        "Wikidata отвечает слишком долго. Нажми «Повторить загрузку».";
-    } else {
-      el("status").textContent =
-        "Не удалось загрузить фильмы. Нажми «Повторить загрузку».";
+        "Фильмы не найдены. Попробуй обновить страницу.";
     }
 
+  } catch (error) {
+    console.error("Gradsinema:", error);
+    el("status").textContent =
+      "Не удалось загрузить фильмы: " + error.message;
     el("more").textContent = "Повторить загрузку";
     el("more").hidden = false;
 
   } finally {
-    clearTimeout(timer);
     loading = false;
     el("more").disabled = false;
+
+    if (hasMore) {
+      el("more").textContent = "Показать ещё";
+      el("more").hidden = false;
+    } else {
+      el("more").hidden = true;
+    }
   }
 }
 
@@ -151,7 +242,7 @@ function render() {
     ).toLowerCase();
 
     return (!query || names.includes(query)) &&
-           (!year || movie.year === year);
+      (!year || movie.year === year);
   });
 
   el("status").textContent =
@@ -179,14 +270,13 @@ function render() {
   `).join("") || "<p>Ничего не найдено.</p>";
 
   el("more").hidden = !hasMore;
-  el("more").textContent = "Показать ещё";
 }
 
 el("grid").addEventListener("click", event => {
   const button = event.target.closest("[data-id]");
   if (!button) return;
 
-  const movie = movies.find(m => m.id === button.dataset.id);
+  const movie = movies.find(item => item.id === button.dataset.id);
   if (!movie) return;
 
   el("details").innerHTML = `
@@ -202,7 +292,7 @@ el("grid").addEventListener("click", event => {
         <p>Оригинальное название: ${safe(movie.original || "Не указано")}</p>
         <p>Год: ${safe(movie.year || "Не указан")}</p>
         <p class="note">
-          Информация из Wikidata. Видео доступно только через легальные источники.
+          Информация из Wikidata. Видео предоставляется через легальные источники.
         </p>
       </div>
     </div>
@@ -211,26 +301,30 @@ el("grid").addEventListener("click", event => {
   el("dlg").showModal();
 });
 
-["q", "year"].forEach(id => {
-  el(id).addEventListener(
-    id === "q" ? "input" : "change",
-    () => {
-      limit = 20;
-      render();
+el("more").onclick = async () => {
+  if (movies.length < limit || movies.length === 0) {
+    await loadMore();
+  } else {
+    limit += PAGE_SIZE;
+    render();
+
+    if (limit > movies.length && hasMore) {
+      await loadMore();
     }
-  );
+  }
+};
+
+el("q").addEventListener("input", () => {
+  limit = 20;
+  render();
+});
+
+el("year").addEventListener("change", () => {
+  limit = 20;
+  render();
 });
 
 el("genre").addEventListener("change", render);
-
-el("more").onclick = async () => {
-  if (hasMore && movies.length <= limit) {
-    await loadMore();
-  } else {
-    limit += 20;
-    render();
-  }
-};
 
 el("close").onclick = () => el("dlg").close();
 el("menu").onclick = () => el("nav").classList.toggle("open");
