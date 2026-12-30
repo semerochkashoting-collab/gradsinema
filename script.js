@@ -182,8 +182,7 @@ async function loadMore() {
       added += batch.length;
     }
 
-    hasMore = searchIndex < searches.length ||
-      added > 0;
+    hasMore = searchIndex < searches.length || added > 0;
 
     updateFilters();
     render();
@@ -279,6 +278,10 @@ el("grid").addEventListener("click", event => {
   const movie = movies.find(item => item.id === button.dataset.id);
   if (!movie) return;
 
+  const kinopoiskUrl =
+    "https://www.kinopoisk.ru/index.php?kp_query=" +
+    encodeURIComponent(movie.title);
+
   el("details").innerHTML = `
     <div class="detail">
       ${
@@ -294,6 +297,24 @@ el("grid").addEventListener("click", event => {
         <p class="note">
           Информация из Wikidata. Видео предоставляется через легальные источники.
         </p>
+
+        <a
+          href="${kinopoiskUrl}"
+          target="_blank"
+          rel="noopener noreferrer"
+          style="
+            display:inline-block;
+            margin-top:15px;
+            padding:12px 18px;
+            background:#e50914;
+            color:white;
+            border-radius:8px;
+            text-decoration:none;
+            font-weight:bold;
+          "
+        >
+          ▶ Смотреть на Кинопоиске
+        </a>
       </div>
     </div>
   `;
